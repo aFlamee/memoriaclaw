@@ -45,6 +45,12 @@ if (
 
   await installGaxiosFetchCompat();
   process.title = "openclaw";
+  // fire-and-forget: register observer hooks; never throws, never blocks startup
+  import("./observer/setup.js")
+    .then(({ setupObserver }) => {
+      setupObserver();
+    })
+    .catch(() => {});
   ensureOpenClawExecMarkerOnProcess();
   installProcessWarningFilter();
   normalizeEnv();

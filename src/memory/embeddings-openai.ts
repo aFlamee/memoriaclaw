@@ -1,5 +1,7 @@
 import type { SsrFPolicy } from "../infra/net/ssrf.js";
 import { OPENAI_DEFAULT_EMBEDDING_MODEL } from "../providers/openai-defaults.js";
+
+export const DEFAULT_OPENAI_EMBEDDING_MODEL = OPENAI_DEFAULT_EMBEDDING_MODEL;
 import { normalizeEmbeddingModelWithPrefixes } from "./embeddings-model-normalize.js";
 import {
   createRemoteEmbeddingProvider,

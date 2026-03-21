@@ -44,7 +44,7 @@ describe("telegramSetupWizard.prepare", () => {
       DEFAULT_ACCOUNT_ID,
     );
 
-    expect(prepared?.cfg.channels?.telegram?.groups).toEqual({
+    expect(prepared?.cfg?.channels?.telegram?.groups).toEqual({
       "*": { requireMention: true },
     });
   });
@@ -64,7 +64,7 @@ describe("telegramSetupWizard.prepare", () => {
       DEFAULT_ACCOUNT_ID,
     );
 
-    expect(prepared?.cfg.channels?.telegram?.groups).toEqual({
+    expect(prepared?.cfg?.channels?.telegram?.groups).toEqual({
       "*": { requireMention: false },
     });
   });

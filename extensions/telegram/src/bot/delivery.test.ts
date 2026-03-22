@@ -61,6 +61,18 @@ vi.mock("grammy", () => ({
   },
 }));
 
+vi.mock("grammy/web", () => ({
+  InputFile: class {
+    constructor(
+      public buffer: Buffer,
+      public fileName?: string,
+    ) {}
+  },
+  GrammyError: class GrammyError extends Error {
+    description = "";
+  },
+}));
+
 function createRuntime(withLog = true): RuntimeStub {
   return {
     error: vi.fn(),

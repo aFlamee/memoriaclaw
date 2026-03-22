@@ -14,6 +14,7 @@ const runNodeConfigFiles = ["tsconfig.json", "package.json", "tsdown.config.ts"]
 export const runNodeWatchedPaths = [...runNodeSourceRoots, ...runNodeConfigFiles];
 const extensionSourceFilePattern = /\.(?:[cm]?[jt]sx?)$/;
 const extensionRestartMetadataFiles = new Set(["openclaw.plugin.json", "package.json"]);
+const NODE_DISABLE_WARNING_DEP0040 = "--disable-warning=DEP0040";
 
 const normalizePath = (filePath) => String(filePath ?? "").replaceAll("\\", "/");
 
@@ -259,10 +260,23 @@ const logRunner = (message, deps) => {
   deps.stderr.write(`[openclaw] ${message}\n`);
 };
 
+const withDep0040Suppressed = (env) => {
+  const nextEnv = { ...env };
+  const rawNodeOptions =
+    typeof nextEnv.NODE_OPTIONS === "string" ? nextEnv.NODE_OPTIONS.trim() : "";
+  if (rawNodeOptions.split(/\s+/).includes(NODE_DISABLE_WARNING_DEP0040)) {
+    return nextEnv;
+  }
+  nextEnv.NODE_OPTIONS = rawNodeOptions
+    ? `${rawNodeOptions} ${NODE_DISABLE_WARNING_DEP0040}`
+    : NODE_DISABLE_WARNING_DEP0040;
+  return nextEnv;
+};
+
 const runOpenClaw = async (deps) => {
   const nodeProcess = deps.spawn(deps.execPath, ["openclaw.mjs", ...deps.args], {
     cwd: deps.cwd,
-    env: deps.env,
+    env: withDep0040Suppressed(deps.env),
     stdio: "inherit",
   });
   const res = await new Promise((resolve) => {
@@ -336,7 +350,7 @@ export async function runNodeMain(params = {}) {
   const buildArgs = compilerArgs;
   const build = deps.spawn(buildCmd, buildArgs, {
     cwd: deps.cwd,
-    env: deps.env,
+    env: withDep0040Suppressed(deps.env),
     stdio: "inherit",
   });
 

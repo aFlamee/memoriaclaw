@@ -1,4 +1,4 @@
-import { type Bot, GrammyError } from "grammy";
+import { type Bot, GrammyError } from "grammy/web";
 import { formatErrorMessage } from "openclaw/plugin-sdk/infra-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { withTelegramApiErrorLogging } from "../api-logging.js";

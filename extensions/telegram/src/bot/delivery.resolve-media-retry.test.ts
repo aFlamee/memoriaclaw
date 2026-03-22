@@ -1,5 +1,5 @@
 import type { Message } from "@grammyjs/types";
-import { GrammyError } from "grammy";
+import { GrammyError } from "grammy/web";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TelegramContext } from "./types.js";
 

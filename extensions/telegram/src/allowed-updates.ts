@@ -1,4 +1,4 @@
-import { API_CONSTANTS } from "grammy";
+import { API_CONSTANTS } from "grammy/web";
 
 type TelegramUpdateType = (typeof API_CONSTANTS.ALL_UPDATE_TYPES)[number];
 

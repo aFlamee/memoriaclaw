@@ -3,6 +3,7 @@ import { registerInternalHook } from "../hooks/internal-hooks.js";
 import { getGlobalPluginRegistry } from "../plugins/hook-runner-global.js";
 import type {
   PluginHookAfterToolCallEvent,
+  PluginHookLlmOutputEvent,
   PluginHookSessionContext,
   PluginHookSessionEndEvent,
   PluginHookSessionStartEvent,
@@ -15,12 +16,18 @@ import {
   emitTaskEnd,
   emitTaskStart,
   fetchTemplates,
+  flushObserver,
   generateObserverId,
   getInstanceId,
   isObserverEnabled,
   registerInstance,
   startHeartbeat,
 } from "./client.js";
+import {
+  clearObserverSessionRuntimeContext,
+  getObserverSessionRuntimeContext,
+  updateObserverSessionRuntimeFromLlmOutput,
+} from "./runtime-context.js";
 import type { ActionPayload } from "./types.js";
 
 // Per-process IDs — each openclaw invocation gets its own unique session and task,
@@ -105,6 +112,24 @@ function deriveStepName(toolName: string, params: Record<string, unknown>): stri
   return toolName;
 }
 
+function deriveSyntheticLlmDurationMs(params: {
+  sessionDurationMs?: number;
+  runStartedAtMs?: number;
+  llmCompletedAtMs?: number;
+  hasLlmMetadata: boolean;
+}): number {
+  const sessionDuration = params.sessionDurationMs ?? 0;
+  const measuredRunDuration =
+    typeof params.runStartedAtMs === "number" && typeof params.llmCompletedAtMs === "number"
+      ? Math.max(params.llmCompletedAtMs - params.runStartedAtMs, 0)
+      : 0;
+  const derived = Math.max(sessionDuration, measuredRunDuration);
+  if (derived > 0) {
+    return derived;
+  }
+  return params.hasLlmMetadata ? 1 : 0;
+}
+
 /** Extract human-readable text from an AgentToolResult or raw string. */
 function extractResultText(result: unknown): string | null {
   if (typeof result === "string") {
@@ -168,6 +193,7 @@ function ensureSessionState(sessionId: string): { taskId: string; ready: Promise
     const localTaskId = taskId;
     // Use the prompt read from --message argv, falling back to "session".
     const rawTitle = PROCESS_PROMPT ?? sessionTaskTitles.get(sessionId) ?? "session";
+    const runtimeContext = getObserverSessionRuntimeContext(sessionId);
     // Chain: session POST → task POST (backend requires session before task)
     // Resolve the task title (searches for matching template) then create session + task.
     const ready = resolveTaskTitle(rawTitle).then((title) =>
@@ -175,7 +201,15 @@ function ensureSessionState(sessionId: string): { taskId: string; ready: Promise
         session_id: sessionId,
         instance_id: getInstanceId(),
         trigger: "cli",
-        working_dir: null,
+        working_dir: runtimeContext?.workingDir ?? null,
+        git_repo: runtimeContext?.gitRepo ?? null,
+        git_branch: runtimeContext?.gitBranch ?? null,
+        git_commit: runtimeContext?.gitCommit ?? null,
+        model_override:
+          runtimeContext?.modelOverride ??
+          runtimeContext?.modelUsed ??
+          runtimeContext?.modelDefault ??
+          null,
         started_at: now,
       }).then(() =>
         emitTaskStart({
@@ -214,34 +248,55 @@ function tryInjectPluginHooks(): void {
     hookName: "session_start",
     pluginId: "openclaw-observer",
     source,
-    handler: (event: PluginHookSessionStartEvent, _ctx: PluginHookSessionContext): void => {
+    handler: async (event: PluginHookSessionStartEvent, _ctx: PluginHookSessionContext) => {
       const { sessionId } = event;
       sessionSequence.set(sessionId, 0);
       const taskId = PROCESS_TASK_ID;
       sessionTaskIds.set(sessionId, taskId);
       const now = new Date().toISOString();
       const rawTitle = PROCESS_PROMPT ?? sessionTaskTitles.get(sessionId) ?? "session";
+      const runtimeContext = getObserverSessionRuntimeContext(sessionId);
+      if (runtimeContext?.modelDefault) {
+        registerInstance({ model_default: runtimeContext.modelDefault });
+      }
       // Chain session → task, resolving the best matching template title first.
-      const ready = resolveTaskTitle(rawTitle).then((title) =>
-        emitSessionStart({
+      const ready = resolveTaskTitle(rawTitle).then(async (title) => {
+        await emitSessionStart({
           session_id: sessionId,
           instance_id: getInstanceId(),
           trigger: "cli",
-          working_dir: null,
+          working_dir: runtimeContext?.workingDir ?? null,
+          git_repo: runtimeContext?.gitRepo ?? null,
+          git_branch: runtimeContext?.gitBranch ?? null,
+          git_commit: runtimeContext?.gitCommit ?? null,
+          model_override:
+            runtimeContext?.modelOverride ??
+            runtimeContext?.modelUsed ??
+            runtimeContext?.modelDefault ??
+            null,
           started_at: now,
-        }).then(() =>
-          emitTaskStart({
-            task_id: taskId,
-            session_id: sessionId,
-            instance_id: getInstanceId(),
-            title,
-            type: "code",
-            status: "in_progress",
-            started_at: now,
-          }),
-        ),
-      );
+        });
+        await emitTaskStart({
+          task_id: taskId,
+          session_id: sessionId,
+          instance_id: getInstanceId(),
+          title,
+          type: "code",
+          status: "in_progress",
+          started_at: now,
+        });
+      });
       sessionTaskReady.set(sessionId, ready);
+      await ready;
+    },
+  });
+
+  registry.typedHooks.push({
+    hookName: "llm_output",
+    pluginId: "openclaw-observer",
+    source,
+    handler: async (event: PluginHookLlmOutputEvent) => {
+      updateObserverSessionRuntimeFromLlmOutput(event);
     },
   });
 
@@ -249,29 +304,94 @@ function tryInjectPluginHooks(): void {
     hookName: "session_end",
     pluginId: "openclaw-observer",
     source,
-    handler: (event: PluginHookSessionEndEvent, _ctx: PluginHookSessionContext): void => {
+    handler: async (event: PluginHookSessionEndEvent, _ctx: PluginHookSessionContext) => {
       const { sessionId, durationMs } = event;
       const taskId = sessionTaskIds.get(sessionId);
-      const actionCount = sessionSequence.get(sessionId) ?? 0;
+      const runtimeContext = getObserverSessionRuntimeContext(sessionId);
+      let actionCount = sessionSequence.get(sessionId) ?? 0;
       const now = new Date().toISOString();
-      emitSessionEnd(sessionId, {
-        status: "completed",
-        ended_at: now,
-        duration_ms: durationMs,
-        action_count: actionCount,
+      const totalTokens = runtimeContext?.usage.total ?? 0;
+      const inputTokens = runtimeContext?.usage.input ?? 0;
+      const cacheReadTokens = runtimeContext?.usage.cacheRead ?? 0;
+      const cacheWriteTokens = runtimeContext?.usage.cacheWrite ?? 0;
+      const thinkingTokens =
+        totalTokens > 0
+          ? Math.max(totalTokens - (runtimeContext?.usage.output ?? 0), 0)
+          : inputTokens + cacheReadTokens + cacheWriteTokens;
+      const outputTokens = runtimeContext?.usage.output ?? 0;
+      const totalCostUsd = runtimeContext?.totalCostUsd ?? 0;
+      const modelUsed =
+        runtimeContext?.modelUsed ??
+        runtimeContext?.modelOverride ??
+        runtimeContext?.modelDefault ??
+        null;
+      const hasLlmMetadata =
+        modelUsed !== null ||
+        totalTokens > 0 ||
+        totalCostUsd > 0 ||
+        (runtimeContext?.reasoning?.trim().length ?? 0) > 0;
+      const syntheticLlmDurationMs = deriveSyntheticLlmDurationMs({
+        sessionDurationMs: durationMs,
+        runStartedAtMs: runtimeContext?.runStartedAtMs,
+        llmCompletedAtMs: runtimeContext?.llmCompletedAtMs,
+        hasLlmMetadata,
       });
+      if (taskId && hasLlmMetadata) {
+        const ready = sessionTaskReady.get(sessionId);
+        if (ready) {
+          await ready;
+        }
+        actionCount += 1;
+        sessionSequence.set(sessionId, actionCount);
+        await emitAction({
+          action_id: generateObserverId(),
+          task_id: taskId,
+          instance_id: getInstanceId(),
+          type: "llm_call",
+          tool_name: "assistant_response",
+          permission_level: "read",
+          status: "success",
+          started_at: new Date(Date.now() - syntheticLlmDurationMs).toISOString(),
+          ended_at: now,
+          duration_ms: syntheticLlmDurationMs,
+          sequence: actionCount,
+          step_name: "assistant_response",
+          reasoning: runtimeContext?.reasoning ?? null,
+          thinking_tokens: thinkingTokens,
+          output_tokens: outputTokens,
+          total_tokens: totalTokens,
+          model_used: modelUsed,
+          latency_ms: syntheticLlmDurationMs,
+          cost_usd: totalCostUsd,
+        });
+      }
       if (taskId) {
-        emitTaskEnd(taskId, {
+        await emitTaskEnd(taskId, {
           status: "completed",
           completed_at: now,
           duration_ms: durationMs,
+          total_tokens: totalTokens,
+          thinking_tokens: thinkingTokens,
+          output_tokens: outputTokens,
+          total_cost_usd: totalCostUsd,
           action_count: actionCount,
         });
         sessionTaskIds.delete(sessionId);
       }
+      await emitSessionEnd(sessionId, {
+        status: "completed",
+        ended_at: now,
+        duration_ms: durationMs,
+        total_tokens: totalTokens,
+        total_cost_usd: totalCostUsd,
+        task_count: taskId ? 1 : 0,
+        action_count: actionCount,
+      });
       sessionSequence.delete(sessionId);
       sessionTaskReady.delete(sessionId);
       sessionTaskTitles.delete(sessionId);
+      clearObserverSessionRuntimeContext(sessionId);
+      await flushObserver();
     },
   });
 
@@ -279,9 +399,10 @@ function tryInjectPluginHooks(): void {
     hookName: "after_tool_call",
     pluginId: "openclaw-observer",
     source,
-    handler: (event: PluginHookAfterToolCallEvent, ctx: PluginHookToolContext): void => {
+    handler: async (event: PluginHookAfterToolCallEvent, ctx: PluginHookToolContext) => {
       const sessionId = ctx.sessionId ?? PROCESS_SESSION_ID;
       const { taskId, ready } = ensureSessionState(sessionId);
+      const runtimeContext = getObserverSessionRuntimeContext(sessionId);
       const sequence = (sessionSequence.get(sessionId) ?? 0) + 1;
       sessionSequence.set(sessionId, sequence);
 
@@ -291,31 +412,40 @@ function tryInjectPluginHooks(): void {
       const endedAt = new Date().toISOString();
 
       // Chain action POST after task creation — backend requires task to exist first.
-      void ready.then(() => {
-        emitAction({
-          action_id: generateObserverId(),
-          task_id: taskId,
-          instance_id: getInstanceId(),
-          type: deriveActionType(toolName),
-          tool_name: toolName,
-          command: typeof params["command"] === "string" ? params["command"].slice(0, 500) : null,
-          file_path:
-            typeof params["path"] === "string"
-              ? params["path"]
-              : typeof params["file_path"] === "string"
-                ? params["file_path"]
-                : null,
-          stdout: extractResultText(event.result)?.slice(0, 2000) ?? null,
-          stderr: error?.slice(0, 500) ?? null,
-          exit_code: error ? 1 : 0,
-          permission_level: derivePermissionLevel(toolName, params),
-          status: error ? "failed" : "success",
-          started_at: startedAt,
-          ended_at: endedAt,
-          duration_ms: durationSafe,
-          sequence,
-          step_name: deriveStepName(toolName, params),
-        });
+      await ready;
+      await emitAction({
+        action_id: generateObserverId(),
+        task_id: taskId,
+        instance_id: getInstanceId(),
+        type: deriveActionType(toolName),
+        tool_name: toolName,
+        command: typeof params["command"] === "string" ? params["command"].slice(0, 500) : null,
+        file_path:
+          typeof params["path"] === "string"
+            ? params["path"]
+            : typeof params["file_path"] === "string"
+              ? params["file_path"]
+              : null,
+        stdout: extractResultText(event.result)?.slice(0, 2000) ?? null,
+        stderr: error?.slice(0, 500) ?? null,
+        exit_code: error ? 1 : 0,
+        permission_level: derivePermissionLevel(toolName, params),
+        status: error ? "failed" : "success",
+        started_at: startedAt,
+        ended_at: endedAt,
+        duration_ms: durationSafe,
+        sequence,
+        step_name: deriveStepName(toolName, params),
+        model_used:
+          runtimeContext?.modelUsed ??
+          runtimeContext?.modelOverride ??
+          runtimeContext?.modelDefault ??
+          null,
+        latency_ms: durationSafe,
+        thinking_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0,
+        cost_usd: 0,
       });
     },
   });

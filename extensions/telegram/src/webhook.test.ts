@@ -77,6 +77,14 @@ vi.mock("grammy", async (importOriginal) => {
   };
 });
 
+vi.mock("grammy/web", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("grammy/web")>();
+  return {
+    ...actual,
+    webhookCallback: webhookCallbackSpy,
+  };
+});
+
 vi.mock("./bot.js", () => ({
   createTelegramBot: createTelegramBotSpy,
 }));

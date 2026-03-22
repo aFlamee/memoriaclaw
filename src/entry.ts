@@ -7,16 +7,31 @@ import { isRootHelpInvocation, isRootVersionInvocation } from "./cli/argv.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./cli/profile.js";
 import { shouldSkipRespawnForArgv } from "./cli/respawn-policy.js";
 import { normalizeWindowsArgv } from "./cli/windows-argv.js";
+import { loadDotEnv } from "./infra/dotenv.js";
 import { isTruthyEnvValue, normalizeEnv } from "./infra/env.js";
 import { isMainModule } from "./infra/is-main.js";
 import { ensureOpenClawExecMarkerOnProcess } from "./infra/openclaw-exec-env.js";
 import { installProcessWarningFilter } from "./infra/warning-filter.js";
+import { setupObserver } from "./observer/setup.js";
 import { attachChildProcessBridge } from "./process/child-process-bridge.js";
 
 const ENTRY_WRAPPER_PAIRS = [
   { wrapperBasename: "openclaw.mjs", entryBasename: "entry.js" },
   { wrapperBasename: "openclaw.js", entryBasename: "entry.js" },
 ] as const;
+
+export function hydrateEnvAndSetupObserver(
+  deps: {
+    loadDotEnv?: typeof loadDotEnv;
+    setupObserver?: typeof setupObserver;
+  } = {},
+): void {
+  const loadDotEnvImpl = deps.loadDotEnv ?? loadDotEnv;
+  const setupObserverImpl = deps.setupObserver ?? setupObserver;
+
+  loadDotEnvImpl({ quiet: true });
+  setupObserverImpl();
+}
 
 function shouldForceReadOnlyAuthStore(argv: string[]): boolean {
   const tokens = argv.slice(2).filter((token) => token.length > 0 && !token.startsWith("-"));
@@ -45,12 +60,7 @@ if (
 
   await installGaxiosFetchCompat();
   process.title = "openclaw";
-  // fire-and-forget: register observer hooks; never throws, never blocks startup
-  import("./observer/setup.js")
-    .then(({ setupObserver }) => {
-      setupObserver();
-    })
-    .catch(() => {});
+  hydrateEnvAndSetupObserver();
   ensureOpenClawExecMarkerOnProcess();
   installProcessWarningFilter();
   normalizeEnv();

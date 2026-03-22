@@ -1,5 +1,5 @@
 import path from "node:path";
-import { GrammyError } from "grammy";
+import { GrammyError } from "grammy/web";
 import { formatErrorMessage } from "openclaw/plugin-sdk/infra-runtime";
 import { retryAsync } from "openclaw/plugin-sdk/infra-runtime";
 import { fetchRemoteMedia } from "openclaw/plugin-sdk/media-runtime";

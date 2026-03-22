@@ -20,6 +20,7 @@ import {
   ensureGlobalUndiciStreamTimeouts,
 } from "../../../infra/net/undici-global-dispatcher.js";
 import { MAX_IMAGE_BYTES } from "../../../media/constants.js";
+import { primeObserverSessionRuntimeContext } from "../../../observer/runtime-context.js";
 import { resolveSignalReactionLevel } from "../../../plugin-sdk/signal.js";
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import type {
@@ -125,6 +126,7 @@ import {
   updateActiveEmbeddedRunSnapshot,
 } from "../runs.js";
 import { buildEmbeddedSandboxInfo } from "../sandbox-info.js";
+import { runEmbeddedSessionEndHook, runEmbeddedSessionStartHook } from "../session-hooks.js";
 import { prewarmSessionFile, trackSessionManagerAccess } from "../session-manager-cache.js";
 import { prepareSessionManagerForRun } from "../session-manager-init.js";
 import { resolveEmbeddedRunSkillEntries } from "../skills-runtime.js";
@@ -2567,6 +2569,21 @@ export async function runEmbeddedAttempt(
         getCompactionCount,
       } = subscription;
 
+      primeObserverSessionRuntimeContext({
+        sessionId: params.sessionId,
+        agentId: sessionAgentId,
+        workingDir: effectiveWorkspace,
+        modelDefault: defaultModelLabel,
+        modelOverride: `${params.provider}/${params.modelId}`,
+      });
+
+      await runEmbeddedSessionStartHook({
+        hookRunner,
+        cfg: params.config,
+        sessionId: params.sessionId,
+        sessionKey: sandboxSessionKey,
+      });
+
       const queueHandle: EmbeddedPiQueueHandle = {
         queueMessage: async (text: string) => {
           await activeSession.steer(text);
@@ -3155,6 +3172,14 @@ export async function runEmbeddedAttempt(
             log.warn(`llm_output hook failed: ${String(err)}`);
           });
       }
+
+      await runEmbeddedSessionEndHook({
+        hookRunner,
+        cfg: params.config,
+        sessionId: params.sessionId,
+        sessionKey: sandboxSessionKey,
+        messageCount: messagesSnapshot.length,
+      });
 
       return {
         aborted,

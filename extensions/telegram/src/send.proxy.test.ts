@@ -55,6 +55,20 @@ vi.mock("grammy", () => ({
   InputFile: class {},
 }));
 
+vi.mock("grammy/web", () => ({
+  Bot: class {
+    api = botApi;
+    catch = vi.fn();
+    constructor(
+      public token: string,
+      public options?: { client?: { fetch?: typeof fetch; timeoutSeconds?: number } },
+    ) {
+      botCtorSpy(token, options);
+    }
+  },
+  InputFile: class {},
+}));
+
 import {
   deleteMessageTelegram,
   reactMessageTelegram,
